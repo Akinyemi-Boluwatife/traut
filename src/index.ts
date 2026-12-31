@@ -1,11 +1,18 @@
+import { generateText, type ModelMessage } from "ai";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import { z } from "zod";
 import { CloudApiAdapter } from "./adapters/whatsapp/cloud-api.ts";
+import {
+  buildSystemPrompt,
+  findMatchedHandoffKeyword,
+  HANDOFF_REPLY_DEFAULT,
+} from "./agent/prompt.ts";
+import { createLanguageModel, estimateCostUsd } from "./ai/provider.ts";
 import { decryptSecret, encryptSecret } from "./crypto/secrets.ts";
 import { conversations, knowledgeDocs, messages, tenants, usageMonthly } from "./db/schema.ts";
-import { getTenantRow, toPublicTenant } from "./db/tenant-repo.ts";
+import { getTenantRow, parseHandoffKeywords, toPublicTenant } from "./db/tenant-repo.ts";
 import { currentMonthKey, emptyUsage, getTenantUsage } from "./db/usage.ts";
 import { ChatThreadDO } from "./do/chat-thread.ts";
 import { D1KnowledgeRetriever } from "./kb/retriever.ts";
@@ -74,6 +81,19 @@ const ownerReplySchema = z.object({
 const setModeSchema = z.object({
   mode: z.enum(["ai", "human_paused"]),
   reason: z.string().max(500).optional(),
+});
+
+const simulateSchema = z.object({
+  message: z.string().min(1).max(4000),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(["customer", "assistant"]),
+        content: z.string().min(1).max(4000),
+      }),
+    )
+    .max(20)
+    .optional(),
 });
 
 function threadStub(env: Env, tenantId: string, customerPhone: string) {
@@ -316,6 +336,112 @@ app.delete("/v1/tenants/:tenantId", async (c) => {
   const orm = drizzle(c.env.DB);
   await orm.delete(tenants).where(eq(tenants.id, tenantId));
   return c.json({ ok: true, id: tenantId });
+});
+
+app.post("/v1/tenants/:tenantId/simulate", async (c) => {
+  const tenantId = c.req.param("tenantId");
+  const tenant = await getTenantRow(c.env.DB, tenantId);
+  if (!tenant) {
+    return c.json({ error: "Tenant not found" }, 404);
+  }
+
+  const parsed = simulateSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: "Validation failed", details: parsed.error.flatten() }, 400);
+  }
+
+  const { message, history = [] } = parsed.data;
+  const retriever = new D1KnowledgeRetriever(c.env.DB);
+  const kbDocs = await retriever.getContext(tenant.id, message, 6);
+  const matchedKbDocs = kbDocs.map((doc) => ({
+    id: doc.id,
+    title: doc.title,
+    category: doc.category,
+  }));
+
+  const keywords = parseHandoffKeywords(tenant.handoffKeywords);
+  const matchedKeyword = findMatchedHandoffKeyword(message, keywords);
+  if (matchedKeyword) {
+    return c.json({
+      reply: HANDOFF_REPLY_DEFAULT,
+      handoffTriggered: true,
+      handoffReason: `keyword:${matchedKeyword}`,
+      matchedKbDocs,
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+    });
+  }
+
+  const aiMessages: ModelMessage[] = [
+    ...history.map((item) => ({
+      role: (item.role === "customer" ? "user" : "assistant") as "user" | "assistant",
+      content: item.content,
+    })),
+    { role: "user", content: message },
+  ];
+
+  const model = createLanguageModel({
+    provider: tenant.aiProvider,
+    model: tenant.aiModel,
+    env: c.env,
+  });
+
+  const result = await generateText({
+    model,
+    system: buildSystemPrompt(
+      tenant.name,
+      tenant.businessDescription,
+      tenant.systemPrompt,
+      kbDocs,
+    ),
+    messages: aiMessages,
+  });
+
+  const inputTokens = result.usage.inputTokens ?? 0;
+  const outputTokens = result.usage.outputTokens ?? 0;
+  const estimatedCostUsd = estimateCostUsd(
+    tenant.aiProvider,
+    tenant.aiModel,
+    inputTokens,
+    outputTokens,
+  );
+
+  return c.json({
+    reply: result.text.trim(),
+    handoffTriggered: false,
+    handoffReason: null,
+    matchedKbDocs,
+    inputTokens,
+    outputTokens,
+    estimatedCostUsd,
+  });
+});
+
+app.post("/v1/tenants/:tenantId/whatsapp/test", async (c) => {
+  const tenantId = c.req.param("tenantId");
+  const tenant = await getTenantRow(c.env.DB, tenantId);
+  if (!tenant) {
+    return c.json({ error: "Tenant not found" }, 404);
+  }
+
+  if (!tenant.whatsappPhoneNumberId || !tenant.whatsappAccessTokenEnc) {
+    return c.json({
+      ok: false,
+      error: "WhatsApp phone number ID and access token must be configured",
+    });
+  }
+
+  const accessToken = await decryptSecret(
+    tenant.whatsappAccessTokenEnc,
+    c.env.ENCRYPTION_KEY,
+  );
+  const adapter = adapterFromEnv(c.env);
+  const result = await adapter.verifyCredentials({
+    phoneNumberId: tenant.whatsappPhoneNumberId,
+    accessToken,
+  });
+  return c.json(result);
 });
 
 app.get("/v1/tenants/:tenantId/kb", async (c) => {

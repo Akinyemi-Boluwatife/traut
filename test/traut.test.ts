@@ -166,15 +166,25 @@ describe("traut engine", () => {
   const sentMessages: Array<{ url: string; body: Record<string, unknown> }> = [];
   let aiCalls: Array<{ system: string | undefined; userMessages: string[] }> = [];
   let nextAiReply = "Mock AI reply";
+  let nextMetaVerifyResponse: { status: number; body: Record<string, unknown> } | null = null;
 
   beforeEach(() => {
     sentMessages.length = 0;
     aiCalls = [];
     nextAiReply = "Mock AI reply";
+    nextMetaVerifyResponse = null;
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url.startsWith("https://graph.facebook.com/")) {
+        if ((init?.method ?? "GET").toUpperCase() === "GET" && nextMetaVerifyResponse) {
+          const mock = nextMetaVerifyResponse;
+          nextMetaVerifyResponse = null;
+          return new Response(JSON.stringify(mock.body), {
+            status: mock.status,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         sentMessages.push({ url, body: parsed });
         return new Response(
@@ -767,5 +777,139 @@ describe("traut engine", () => {
     };
     const conv = convsBody.conversations.find((c) => c.customerPhone === customerPhone);
     expect(conv?.mode).toBe("human_paused");
+  });
+
+  it("simulates agent replies with KB context and handoff detection without side effects", async () => {
+    const tenant = await createTenant({ monthlyMessageLimit: 1 });
+    const tenantId = tenant.id as string;
+    nextAiReply = "We roast every Tuesday morning.";
+
+    const kbRes = await workerFetch(`/v1/tenants/${tenantId}/kb`, {
+      method: "POST",
+      headers: authedHeaders(),
+      body: JSON.stringify({
+        title: "Roast Schedule",
+        content: "Fresh batches are roasted every Tuesday morning.",
+        category: "operations",
+      }),
+    });
+    expect(kbRes.status).toBe(201);
+    const kbDoc = (await kbRes.json()) as { id: string; title: string; category: string };
+
+    const simRes = await workerFetch(`/v1/tenants/${tenantId}/simulate`, {
+      method: "POST",
+      headers: authedHeaders(),
+      body: JSON.stringify({
+        message: "When do you roast coffee?",
+        history: [{ role: "customer", content: "Hi!" }],
+      }),
+    });
+    expect(simRes.status).toBe(200);
+    const simBody = (await simRes.json()) as {
+      reply: string;
+      handoffTriggered: boolean;
+      handoffReason: string | null;
+      matchedKbDocs: Array<{ id: string; title: string; category: string }>;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+    };
+    expect(simBody.reply).toBe("We roast every Tuesday morning.");
+    expect(simBody.handoffTriggered).toBe(false);
+    expect(simBody.handoffReason).toBeNull();
+    expect(simBody.matchedKbDocs).toEqual([
+      { id: kbDoc.id, title: "Roast Schedule", category: "operations" },
+    ]);
+    expect(simBody.inputTokens).toBe(120);
+    expect(simBody.outputTokens).toBe(40);
+    expect(simBody.estimatedCostUsd).toBeGreaterThan(0);
+    expect(sentMessages.length).toBe(0);
+
+    const handoffRes = await workerFetch(`/v1/tenants/${tenantId}/simulate`, {
+      method: "POST",
+      headers: authedHeaders(),
+      body: JSON.stringify({ message: "I need a refund please" }),
+    });
+    expect(handoffRes.status).toBe(200);
+    const handoffBody = (await handoffRes.json()) as {
+      handoffTriggered: boolean;
+      handoffReason: string | null;
+      inputTokens: number;
+      outputTokens: number;
+      estimatedCostUsd: number;
+    };
+    expect(handoffBody.handoffTriggered).toBe(true);
+    expect(handoffBody.handoffReason).toBe("keyword:refund");
+    expect(handoffBody.inputTokens).toBe(0);
+    expect(handoffBody.outputTokens).toBe(0);
+    expect(handoffBody.estimatedCostUsd).toBe(0);
+
+    const usageRes = await workerFetch(`/v1/tenants/${tenantId}/usage`, {
+      headers: authedHeaders(),
+    });
+    const usage = (await usageRes.json()) as {
+      inboundMessages: number;
+      outboundAiMessages: number;
+      handoffs: number;
+    };
+    expect(usage.inboundMessages).toBe(0);
+    expect(usage.outboundAiMessages).toBe(0);
+    expect(usage.handoffs).toBe(0);
+  });
+
+  it("verifies WhatsApp Cloud API credentials for missing, valid, and failing configs", async () => {
+    const unconfigured = await createTenant({
+      whatsappPhoneNumberId: null,
+      whatsappAccessToken: null,
+    });
+    const missingRes = await workerFetch(
+      `/v1/tenants/${unconfigured.id as string}/whatsapp/test`,
+      { method: "POST", headers: authedHeaders() },
+    );
+    expect(missingRes.status).toBe(200);
+    expect(await missingRes.json()).toEqual({
+      ok: false,
+      error: "WhatsApp phone number ID and access token must be configured",
+    });
+
+    const configured = await createTenant();
+    const configuredId = configured.id as string;
+
+    nextMetaVerifyResponse = {
+      status: 200,
+      body: {
+        id: PHONE_NUMBER_ID,
+        display_phone_number: "+1 555-000-1234",
+        verified_name: "Acme Coffee",
+      },
+    };
+
+    const okRes = await workerFetch(`/v1/tenants/${configuredId}/whatsapp/test`, {
+      method: "POST",
+      headers: authedHeaders(),
+    });
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({
+      ok: true,
+      displayPhoneNumber: "+1 555-000-1234",
+      verifiedName: "Acme Coffee",
+    });
+
+    nextMetaVerifyResponse = {
+      status: 401,
+      body: {
+        error: { message: "Invalid OAuth access token." },
+      },
+    };
+
+    const errRes = await workerFetch(`/v1/tenants/${configuredId}/whatsapp/test`, {
+      method: "POST",
+      headers: authedHeaders(),
+    });
+    expect(errRes.status).toBe(200);
+    expect(await errRes.json()).toEqual({
+      ok: false,
+      error: "Invalid OAuth access token.",
+    });
   });
 });

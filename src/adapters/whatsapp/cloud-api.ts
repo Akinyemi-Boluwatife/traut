@@ -6,6 +6,8 @@ import type {
   NormalizedWebhookEvent,
   SendTextInput,
   SendTextResult,
+  VerifyCredentialsInput,
+  VerifyCredentialsResult,
   WebhookVerifyParams,
   WhatsAppAdapter,
   WhatsAppMessageType,
@@ -249,6 +251,59 @@ export class CloudApiAdapter implements WhatsAppAdapter {
         `WhatsApp markAsRead failed (${response.status}): ${errorText.slice(0, 300)}`,
       );
     }
+  }
+
+  async verifyCredentials(
+    input: VerifyCredentialsInput,
+  ): Promise<VerifyCredentialsResult> {
+    const url = `${this.apiBaseUrl}/${this.apiVersion}/${encodeURIComponent(input.phoneNumberId)}?fields=id,display_phone_number,verified_name`;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${input.accessToken}`,
+        },
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : "Network error",
+      };
+    }
+
+    const body = (await response.json().catch(() => undefined)) as
+      | {
+          id?: string;
+          display_phone_number?: string;
+          verified_name?: string;
+          error?: { message?: string };
+        }
+      | undefined;
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        error:
+          body?.error?.message ??
+          `Meta Graph API returned status ${response.status}`,
+      };
+    }
+
+    if (!body) {
+      return {
+        ok: false,
+        error: "Invalid JSON response from Meta Graph API",
+      };
+    }
+
+    return {
+      ok: true,
+      ...(body.display_phone_number
+        ? { displayPhoneNumber: body.display_phone_number }
+        : {}),
+      ...(body.verified_name ? { verifiedName: body.verified_name } : {}),
+    };
   }
 }
 
