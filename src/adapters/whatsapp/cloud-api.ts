@@ -1,4 +1,5 @@
 import { timingSafeEqualString, verifyHmacSha256Hex } from "../../crypto/secrets.ts";
+import type { Env } from "../../types.ts";
 import type {
   IncomingMessage,
   MarkAsReadInput,
@@ -66,16 +67,20 @@ function extractText(msg: Record<string, unknown>, type: WhatsAppMessageType): s
   return null;
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
 export interface CloudApiAdapterOptions {
   apiBaseUrl?: string;
   apiVersion?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 export class CloudApiAdapter implements WhatsAppAdapter {
   private readonly apiBaseUrl: string;
   private readonly apiVersion: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
 
   constructor(options: CloudApiAdapterOptions = {}) {
     this.apiBaseUrl = (options.apiBaseUrl ?? "https://graph.facebook.com").replace(
@@ -84,6 +89,7 @@ export class CloudApiAdapter implements WhatsAppAdapter {
     );
     this.apiVersion = options.apiVersion ?? "v22.0";
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   }
 
   async verifyWebhook(
@@ -214,6 +220,7 @@ export class CloudApiAdapter implements WhatsAppAdapter {
         type: "text",
         text: { body: input.body },
       }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
 
     if (!response.ok) {
@@ -243,6 +250,7 @@ export class CloudApiAdapter implements WhatsAppAdapter {
         status: "read",
         message_id: input.messageId,
       }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
 
     if (!response.ok) {
@@ -264,6 +272,7 @@ export class CloudApiAdapter implements WhatsAppAdapter {
         headers: {
           Authorization: `Bearer ${input.accessToken}`,
         },
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {
       return {
@@ -305,6 +314,15 @@ export class CloudApiAdapter implements WhatsAppAdapter {
       ...(body.verified_name ? { verifiedName: body.verified_name } : {}),
     };
   }
+}
+
+export function createWhatsAppAdapter(
+  env: Pick<Env, "WHATSAPP_API_BASE_URL" | "WHATSAPP_API_VERSION">,
+): CloudApiAdapter {
+  return new CloudApiAdapter({
+    apiBaseUrl: env.WHATSAPP_API_BASE_URL,
+    apiVersion: env.WHATSAPP_API_VERSION,
+  });
 }
 
 export const defaultWhatsAppAdapter = new CloudApiAdapter();

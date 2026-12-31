@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { generateText, type ModelMessage } from "ai";
-import { CloudApiAdapter } from "../adapters/whatsapp/cloud-api.ts";
+import { createWhatsAppAdapter } from "../adapters/whatsapp/cloud-api.ts";
 import {
   buildSystemPrompt,
   findMatchedHandoffKeyword,
@@ -79,13 +79,6 @@ function conversationIdFor(tenantId: string, customerPhone: string): string {
 
 function previewText(text: string): string {
   return text.length > 140 ? `${text.slice(0, 137)}...` : text;
-}
-
-function createWhatsAppAdapter(env: Env): CloudApiAdapter {
-  return new CloudApiAdapter({
-    apiBaseUrl: env.WHATSAPP_API_BASE_URL,
-    apiVersion: env.WHATSAPP_API_VERSION,
-  });
 }
 
 export class ChatThreadDO extends DurableObject<Env> {
@@ -210,10 +203,8 @@ export class ChatThreadDO extends DurableObject<Env> {
     resetUnread?: boolean;
   }): Promise<string> {
     const convId = conversationIdFor(params.tenantId, params.customerPhone);
-    const unreadExpr = params.resetUnread
-      ? "0"
-      : `conversations.unread_count + ${params.unreadDelta ?? 0}`;
     const preview = params.lastMessagePreview ?? null;
+    const unreadDelta = params.resetUnread ? 0 : Math.max(0, params.unreadDelta ?? 0);
 
     await this.env.DB.prepare(
       `INSERT INTO conversations (
@@ -226,7 +217,7 @@ export class ChatThreadDO extends DurableObject<Env> {
         handoff_reason = excluded.handoff_reason,
         last_message_preview = COALESCE(excluded.last_message_preview, conversations.last_message_preview),
         last_message_at = excluded.last_message_at,
-        unread_count = ${unreadExpr}`,
+        unread_count = CASE WHEN ? = 1 THEN 0 ELSE conversations.unread_count + excluded.unread_count END`,
     )
       .bind(
         convId,
@@ -237,7 +228,8 @@ export class ChatThreadDO extends DurableObject<Env> {
         params.handoffReason,
         preview,
         params.lastMessageAt,
-        params.resetUnread ? 0 : Math.max(0, params.unreadDelta ?? 0),
+        unreadDelta,
+        params.resetUnread ? 1 : 0,
       )
       .run();
 
@@ -268,6 +260,58 @@ export class ChatThreadDO extends DurableObject<Env> {
         msg.createdAt,
       )
       .run();
+  }
+
+  private async isOverMonthlyQuota(
+    tenantId: string,
+    monthlyMessageLimit: number | null,
+    month: string,
+  ): Promise<boolean> {
+    if (monthlyMessageLimit === null) return false;
+    const usage = await getTenantUsage(this.env.DB, tenantId, month);
+    return usage.outboundAiMessages >= monthlyMessageLimit;
+  }
+
+  private async recordOutboundMessage(params: {
+    tenantId: string;
+    customerPhone: string;
+    customerName: string | null;
+    mode: ConversationMode;
+    handoffReason: string | null;
+    role: "assistant" | "human_agent";
+    content: string;
+    externalMessageId: string | null;
+    createdAt?: string;
+    resetUnread?: boolean;
+  }): Promise<ThreadMessage> {
+    const createdAt = params.createdAt ?? new Date().toISOString();
+    const message: ThreadMessage = {
+      id: crypto.randomUUID(),
+      role: params.role,
+      content: params.content,
+      messageType: "text",
+      externalMessageId: params.externalMessageId,
+      createdAt,
+    };
+    this.insertLocalMessage(message);
+
+    const convId = await this.upsertD1Conversation({
+      tenantId: params.tenantId,
+      customerPhone: params.customerPhone,
+      customerName: params.customerName,
+      mode: params.mode,
+      handoffReason: params.handoffReason,
+      lastMessagePreview: previewText(params.content),
+      lastMessageAt: createdAt,
+      resetUnread: params.resetUnread,
+    });
+    await this.persistD1Message(
+      convId,
+      params.tenantId,
+      params.customerPhone,
+      message,
+    );
+    return message;
   }
 
   private async trySendWhatsAppText(
@@ -389,11 +433,8 @@ export class ChatThreadDO extends DurableObject<Env> {
 
     if (input.messageType !== "text" && input.messageType !== "interactive") {
       const month = currentMonthKey();
-      if (tenant.monthlyMessageLimit !== null) {
-        const usage = await getTenantUsage(this.env.DB, tenant.id, month);
-        if (usage.outboundAiMessages >= tenant.monthlyMessageLimit) {
-          return { status: "quota_exceeded", messageId };
-        }
+      if (await this.isOverMonthlyQuota(tenant.id, tenant.monthlyMessageLimit, month)) {
+        return { status: "quota_exceeded", messageId };
       }
 
       const fallback = tenant.nonTextFallbackMessage;
@@ -404,30 +445,15 @@ export class ChatThreadDO extends DurableObject<Env> {
         fallback,
       );
 
-      const replyAt = new Date().toISOString();
-      const replyMsg: ThreadMessage = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: fallback,
-        messageType: "text",
-        externalMessageId: sentExternalId,
-        createdAt: replyAt,
-      };
-      this.insertLocalMessage(replyMsg);
-      await this.persistD1Message(
-        convId,
-        input.tenantId,
-        input.customerPhone,
-        replyMsg,
-      );
-      await this.upsertD1Conversation({
+      await this.recordOutboundMessage({
         tenantId: input.tenantId,
         customerPhone: input.customerPhone,
         customerName: state.customerName,
         mode: state.mode,
         handoffReason: state.handoffReason,
-        lastMessagePreview: previewText(fallback),
-        lastMessageAt: replyAt,
+        role: "assistant",
+        content: fallback,
+        externalMessageId: sentExternalId,
       });
       await incrementUsage(
         this.env.DB,
@@ -468,33 +494,17 @@ export class ChatThreadDO extends DurableObject<Env> {
       handoffReason: reason,
     });
 
-    const createdAt = new Date().toISOString();
-    const replyMsg: ThreadMessage = {
-      id: crypto.randomUUID(),
-      role: "human_agent",
-      content: input.body,
-      messageType: "text",
-      externalMessageId: input.externalMessageId ?? null,
-      createdAt,
-    };
-    this.insertLocalMessage(replyMsg);
-
-    const convId = await this.upsertD1Conversation({
+    const replyMsg = await this.recordOutboundMessage({
       tenantId: input.tenantId,
       customerPhone: input.customerPhone,
       customerName: state.customerName,
       mode: "human_paused",
       handoffReason: reason,
-      lastMessagePreview: previewText(input.body),
-      lastMessageAt: createdAt,
+      role: "human_agent",
+      content: input.body,
+      externalMessageId: input.externalMessageId ?? null,
       resetUnread: true,
     });
-    await this.persistD1Message(
-      convId,
-      input.tenantId,
-      input.customerPhone,
-      replyMsg,
-    );
 
     const usageDelta: { outboundHumanMessages: number; handoffs?: number } = {
       outboundHumanMessages: 1,
@@ -571,7 +581,6 @@ export class ChatThreadDO extends DurableObject<Env> {
       .join("\n");
     if (!combinedText) return;
 
-    const convId = conversationIdFor(state.tenantId, state.customerPhone);
     const keywords = parseHandoffKeywords(tenant.handoffKeywords);
     const matchedKeyword = findMatchedHandoffKeyword(combinedText, keywords);
 
@@ -599,40 +608,24 @@ export class ChatThreadDO extends DurableObject<Env> {
         HANDOFF_REPLY_DEFAULT,
       );
 
-      const handoffMsg: ThreadMessage = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: HANDOFF_REPLY_DEFAULT,
-        messageType: "text",
-        externalMessageId: sentExternalId,
-        createdAt: handoffAt,
-      };
-      this.insertLocalMessage(handoffMsg);
-      await this.persistD1Message(
-        convId,
-        state.tenantId,
-        state.customerPhone,
-        handoffMsg,
-      );
-      await this.upsertD1Conversation({
+      await this.recordOutboundMessage({
         tenantId: state.tenantId,
         customerPhone: state.customerPhone,
         customerName: state.customerName,
         mode: "human_paused",
         handoffReason,
-        lastMessagePreview: previewText(HANDOFF_REPLY_DEFAULT),
-        lastMessageAt: handoffAt,
+        role: "assistant",
+        content: HANDOFF_REPLY_DEFAULT,
+        externalMessageId: sentExternalId,
+        createdAt: handoffAt,
       });
       await incrementUsage(this.env.DB, tenant.id, { outboundAiMessages: 1 });
       return;
     }
 
     const month = currentMonthKey();
-    if (tenant.monthlyMessageLimit !== null) {
-      const usage = await getTenantUsage(this.env.DB, tenant.id, month);
-      if (usage.outboundAiMessages >= tenant.monthlyMessageLimit) {
-        return;
-      }
+    if (await this.isOverMonthlyQuota(tenant.id, tenant.monthlyMessageLimit, month)) {
+      return;
     }
 
     const retriever = new D1KnowledgeRetriever(this.env.DB);
@@ -688,31 +681,16 @@ export class ChatThreadDO extends DurableObject<Env> {
       replyText,
     );
 
-    const replyAt = new Date().toISOString();
-    const assistantMsg: ThreadMessage = {
-      id: crypto.randomUUID(),
-      role: "assistant",
-      content: replyText,
-      messageType: "text",
-      externalMessageId: sentExternalId,
-      createdAt: replyAt,
-    };
-    this.insertLocalMessage(assistantMsg);
-    await this.persistD1Message(
-      convId,
-      state.tenantId,
-      state.customerPhone,
-      assistantMsg,
-    );
     const latestState = this.readStateRow();
-    await this.upsertD1Conversation({
+    await this.recordOutboundMessage({
       tenantId: state.tenantId,
       customerPhone: state.customerPhone,
       customerName: latestState.customerName,
       mode: latestState.mode,
       handoffReason: latestState.handoffReason,
-      lastMessagePreview: previewText(replyText),
-      lastMessageAt: replyAt,
+      role: "assistant",
+      content: replyText,
+      externalMessageId: sentExternalId,
     });
     await incrementUsage(
       this.env.DB,

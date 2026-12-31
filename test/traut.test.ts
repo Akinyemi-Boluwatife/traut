@@ -912,4 +912,37 @@ describe("traut engine", () => {
       error: "Invalid OAuth access token.",
     });
   });
+
+  it("rejects out-of-range month queries and duplicate KB document IDs", async () => {
+    const tenant = await createTenant();
+    const tenantId = tenant.id as string;
+
+    const badMonthRes = await workerFetch(
+      `/v1/tenants/${tenantId}/usage?month=2026-13`,
+      { headers: authedHeaders() },
+    );
+    expect(badMonthRes.status).toBe(400);
+
+    const firstKb = await workerFetch(`/v1/tenants/${tenantId}/kb`, {
+      method: "POST",
+      headers: authedHeaders(),
+      body: JSON.stringify({
+        id: "fixed-doc-id",
+        title: "First",
+        content: "Body",
+      }),
+    });
+    expect(firstKb.status).toBe(201);
+
+    const duplicateKb = await workerFetch(`/v1/tenants/${tenantId}/kb`, {
+      method: "POST",
+      headers: authedHeaders(),
+      body: JSON.stringify({
+        id: "fixed-doc-id",
+        title: "Duplicate",
+        content: "Body",
+      }),
+    });
+    expect(duplicateKb.status).toBe(409);
+  });
 });
