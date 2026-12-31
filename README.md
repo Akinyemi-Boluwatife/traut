@@ -11,6 +11,20 @@ Self-hostable WhatsApp AI agent engine built on Cloudflare Workers, Hono, Drizzl
 - **Multi-Provider AI (`src/ai/provider.ts`)**: Vercel AI SDK factory supporting DeepSeek (default), Google, OpenAI, and Anthropic, with optional Cloudflare AI Gateway base URL routing and token cost estimation.
 - **Secrets (`src/crypto/secrets.ts`)**: Web Crypto AES-GCM encryption for stored tenant WhatsApp tokens and app secrets, plus constant-time SHA-256 digest comparison for bearer tokens, verify tokens, and webhook signatures.
 
+## API Endpoints
+
+- `GET /health`: unauthenticated health check.
+- `GET /webhooks/whatsapp/:tenantId`: Meta webhook challenge verification.
+- `POST /webhooks/whatsapp/:tenantId`: HMAC-SHA256 verified Meta webhook ingestion.
+- All `/v1/*` routes require `Authorization: Bearer <ENGINE_API_KEY>`:
+  - `POST/GET /v1/tenants`, `GET/PATCH/DELETE /v1/tenants/:tenantId`
+  - `POST /v1/tenants/:tenantId/simulate`: dry-run agent test (handoff keywords, KB retrieval, AI reply, token/cost estimate) with no WhatsApp send, DO mutation, or quota increment.
+  - `POST /v1/tenants/:tenantId/whatsapp/test`: verifies stored WhatsApp phone number ID and access token against the Meta Graph API.
+  - `GET/POST /v1/tenants/:tenantId/kb`, `PATCH/DELETE /v1/tenants/:tenantId/kb/:docId`, `GET /v1/tenants/:tenantId/kb/search?q=<query>&limit=<n>`
+  - `GET /v1/tenants/:tenantId/conversations`, `GET /v1/tenants/:tenantId/conversations/:customerPhone/messages`
+  - `POST /v1/tenants/:tenantId/conversations/:customerPhone/reply`, `POST /v1/tenants/:tenantId/conversations/:customerPhone/mode`
+  - `GET /v1/tenants/:tenantId/usage?month=YYYY-MM`, `GET /v1/usage/summary?month=YYYY-MM`
+
 ## Environment Variables
 
 Copy `.dev.vars.example` to `.dev.vars` for local development.

@@ -1,17 +1,20 @@
 import { DurableObject } from "cloudflare:workers";
 import { generateText, type ModelMessage } from "ai";
 import { CloudApiAdapter } from "../adapters/whatsapp/cloud-api.ts";
+import {
+  buildSystemPrompt,
+  findMatchedHandoffKeyword,
+  HANDOFF_REPLY_DEFAULT,
+} from "../agent/prompt.ts";
 import { createLanguageModel, estimateCostUsd } from "../ai/provider.ts";
 import { decryptSecret } from "../crypto/secrets.ts";
 import { getTenantRow, parseHandoffKeywords } from "../db/tenant-repo.ts";
 import { currentMonthKey, getTenantUsage, incrementUsage } from "../db/usage.ts";
-import { D1KnowledgeRetriever, type KnowledgeDocMatch } from "../kb/retriever.ts";
+import { D1KnowledgeRetriever } from "../kb/retriever.ts";
 import type { ConversationMode, Env, MessageRole } from "../types.ts";
 
 const DEFAULT_DEBOUNCE_MS = 4000;
 const MAX_HISTORY_MESSAGES = 20;
-const HANDOFF_REPLY_DEFAULT =
-  "I am transferring you to a human agent who will assist you shortly.";
 
 export interface ThreadState {
   tenantId: string | null;
@@ -76,45 +79,6 @@ function conversationIdFor(tenantId: string, customerPhone: string): string {
 
 function previewText(text: string): string {
   return text.length > 140 ? `${text.slice(0, 137)}...` : text;
-}
-
-function findMatchedHandoffKeyword(
-  text: string,
-  keywords: string[],
-): string | null {
-  const lower = text.toLowerCase();
-  for (const keyword of keywords) {
-    const normalized = keyword.trim().toLowerCase();
-    if (normalized.length > 0 && lower.includes(normalized)) {
-      return keyword.trim();
-    }
-  }
-  return null;
-}
-
-function buildSystemPrompt(
-  tenantName: string,
-  businessDescription: string | null,
-  systemPrompt: string | null,
-  kbDocs: KnowledgeDocMatch[],
-): string {
-  const sections: string[] = [
-    systemPrompt?.trim() ||
-      `You are a helpful WhatsApp assistant for ${tenantName}. Keep replies concise and accurate.`,
-  ];
-
-  if (businessDescription?.trim()) {
-    sections.push(`Business context:\n${businessDescription.trim()}`);
-  }
-
-  if (kbDocs.length > 0) {
-    const formattedDocs = kbDocs
-      .map((doc) => `### ${doc.title} (${doc.category})\n${doc.content}`)
-      .join("\n\n");
-    sections.push(`Knowledge base:\n${formattedDocs}`);
-  }
-
-  return sections.join("\n\n");
 }
 
 function createWhatsAppAdapter(env: Env): CloudApiAdapter {

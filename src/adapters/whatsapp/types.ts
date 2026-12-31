@@ -56,6 +56,18 @@ export interface MarkAsReadInput {
   messageId: string;
 }
 
+export interface VerifyCredentialsInput {
+  phoneNumberId: string;
+  accessToken: string;
+}
+
+export interface VerifyCredentialsResult {
+  ok: boolean;
+  displayPhoneNumber?: string;
+  verifiedName?: string;
+  error?: string;
+}
+
 export interface WhatsAppAdapter {
   verifyWebhook(
     params: WebhookVerifyParams,
@@ -69,4 +81,5 @@ export interface WhatsAppAdapter {
   parseWebhook(payload: unknown): NormalizedWebhookEvent[];
   sendText(input: SendTextInput): Promise<SendTextResult>;
   markAsRead(input: MarkAsReadInput): Promise<void>;
+  verifyCredentials(input: VerifyCredentialsInput): Promise<VerifyCredentialsResult>;
 }
