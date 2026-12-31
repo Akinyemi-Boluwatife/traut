@@ -1,0 +1,35 @@
+{
+  "name": "traut",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Self-hostable WhatsApp AI agent engine on Cloudflare Workers, D1, and Durable Objects",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate:local": "cf d1 migrations apply --local"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.129",
+    "@ai-sdk/deepseek": "^3.0.105",
+    "@ai-sdk/google": "^4.0.150",
+    "@ai-sdk/openai": "^4.0.145",
+    "ai": "^7.1.23",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^5.0.7",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261229.1",
+    "cf": "^1.4.0",
+    "drizzle-kit": "^0.31.11",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

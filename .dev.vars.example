@@ -1,0 +1,24 @@
+# Required: bearer token required on all /v1/* endpoints
+ENGINE_API_KEY=replace-with-a-long-random-secret
+
+# Required: base64-encoded 32-byte key for AES-GCM encryption of tenant WhatsApp secrets
+# Generate with: openssl rand -base64 32
+ENCRYPTION_KEY=replace-with-base64-32-byte-key
+
+# Optional AI provider API keys (configure at least the providers your tenants use)
+DEEPSEEK_API_KEY=
+GOOGLE_GENERATIVE_AI_API_KEY=
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+
+# Optional Cloudflare AI Gateway base URL overrides
+# Example: https://gateway.ai.cloudflare.com/v1/<account-id>/<gateway-id>/deepseek
+AI_GATEWAY_BASE_URL=
+DEEPSEEK_BASE_URL=
+GOOGLE_BASE_URL=
+OPENAI_BASE_URL=
+ANTHROPIC_BASE_URL=
+
+# Optional Meta Graph API base URL / version overrides
+WHATSAPP_API_BASE_URL=https://graph.facebook.com
+WHATSAPP_API_VERSION=v22.0
