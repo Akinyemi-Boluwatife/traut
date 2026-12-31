@@ -618,6 +618,15 @@ export class ChatThreadDO extends DurableObject<Env> {
         mode: "human_paused",
         handoffReason,
       });
+      await this.upsertD1Conversation({
+        tenantId: state.tenantId,
+        customerPhone: state.customerPhone,
+        customerName: state.customerName,
+        mode: "human_paused",
+        handoffReason,
+        lastMessageAt: handoffAt,
+      });
+      await incrementUsage(this.env.DB, tenant.id, { handoffs: 1 });
 
       const sentExternalId = await this.trySendWhatsAppText(
         tenant.whatsappPhoneNumberId,
@@ -650,10 +659,7 @@ export class ChatThreadDO extends DurableObject<Env> {
         lastMessagePreview: previewText(HANDOFF_REPLY_DEFAULT),
         lastMessageAt: handoffAt,
       });
-      await incrementUsage(this.env.DB, tenant.id, {
-        handoffs: 1,
-        outboundAiMessages: 1,
-      });
+      await incrementUsage(this.env.DB, tenant.id, { outboundAiMessages: 1 });
       return;
     }
 
@@ -674,6 +680,10 @@ export class ChatThreadDO extends DurableObject<Env> {
       content: msg.content,
     }));
 
+    if (this.readStateRow().mode !== "ai") {
+      return;
+    }
+
     const model = createLanguageModel({
       provider: tenant.aiProvider,
       model: tenant.aiModel,
@@ -690,6 +700,10 @@ export class ChatThreadDO extends DurableObject<Env> {
       ),
       messages: aiMessages,
     });
+
+    if (this.readStateRow().mode !== "ai") {
+      return;
+    }
 
     const replyText = result.text.trim();
     if (!replyText) return;
@@ -726,12 +740,13 @@ export class ChatThreadDO extends DurableObject<Env> {
       state.customerPhone,
       assistantMsg,
     );
+    const latestState = this.readStateRow();
     await this.upsertD1Conversation({
       tenantId: state.tenantId,
       customerPhone: state.customerPhone,
-      customerName: state.customerName,
-      mode: "ai",
-      handoffReason: null,
+      customerName: latestState.customerName,
+      mode: latestState.mode,
+      handoffReason: latestState.handoffReason,
       lastMessagePreview: previewText(replyText),
       lastMessageAt: replyAt,
     });

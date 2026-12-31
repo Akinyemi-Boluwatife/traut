@@ -447,7 +447,7 @@ app.get("/v1/tenants/:tenantId/conversations", async (c) => {
 
 app.get("/v1/tenants/:tenantId/conversations/:customerPhone/messages", async (c) => {
   const tenantId = c.req.param("tenantId");
-  const customerPhone = decodeURIComponent(c.req.param("customerPhone"));
+  const customerPhone = c.req.param("customerPhone");
   const tenant = await getTenantRow(c.env.DB, tenantId);
   if (!tenant) {
     return c.json({ error: "Tenant not found" }, 404);
@@ -475,7 +475,7 @@ app.get("/v1/tenants/:tenantId/conversations/:customerPhone/messages", async (c)
 
 app.post("/v1/tenants/:tenantId/conversations/:customerPhone/reply", async (c) => {
   const tenantId = c.req.param("tenantId");
-  const customerPhone = decodeURIComponent(c.req.param("customerPhone"));
+  const customerPhone = c.req.param("customerPhone");
   const tenant = await getTenantRow(c.env.DB, tenantId);
   if (!tenant) {
     return c.json({ error: "Tenant not found" }, 404);
@@ -515,7 +515,7 @@ app.post("/v1/tenants/:tenantId/conversations/:customerPhone/reply", async (c) =
 
 app.post("/v1/tenants/:tenantId/conversations/:customerPhone/mode", async (c) => {
   const tenantId = c.req.param("tenantId");
-  const customerPhone = decodeURIComponent(c.req.param("customerPhone"));
+  const customerPhone = c.req.param("customerPhone");
   const tenant = await getTenantRow(c.env.DB, tenantId);
   if (!tenant) {
     return c.json({ error: "Tenant not found" }, 404);

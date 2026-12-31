@@ -688,4 +688,84 @@ describe("traut engine", () => {
     });
     expect(persistedCount).toBe(3);
   });
+
+  it("aborts an in-flight AI reply if mode switches to human_paused", async () => {
+    const tenant = await createTenant();
+    const tenantId = tenant.id as string;
+    const customerPhone = "15556660001";
+
+    const payload = makeTextWebhookPayload({
+      id: "wamid.race.1",
+      from: customerPhone,
+      body: "Help with my subscription",
+    });
+    await workerFetch(`/webhooks/whatsapp/${tenantId}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Hub-Signature-256": await signWebhook(payload),
+      },
+      body: payload,
+    });
+
+    const stub = env.CHAT_THREAD.getByName(`${tenantId}:${customerPhone}`);
+
+    setModelFactoryOverride(
+      () =>
+        new MockLanguageModelV4({
+          provider: "mock",
+          modelId: "mock-model",
+          doGenerate: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            return {
+              content: [{ type: "text", text: "Should not be sent" }],
+              finishReason: { unified: "stop", raw: "stop" },
+              usage: {
+                inputTokens: {
+                  total: 50,
+                  noCache: 50,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                },
+                outputTokens: {
+                  total: 10,
+                  text: 10,
+                  reasoning: 0,
+                },
+              },
+              warnings: [],
+            };
+          },
+        }),
+    );
+
+    const alarmPromise = runDurableObjectAlarm(stub);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const pauseRes = await workerFetch(
+      `/v1/tenants/${tenantId}/conversations/${customerPhone}/mode`,
+      {
+        method: "POST",
+        headers: authedHeaders(),
+        body: JSON.stringify({ mode: "human_paused", reason: "manual" }),
+      },
+    );
+    expect(pauseRes.status).toBe(200);
+
+    const ran = await alarmPromise;
+    expect(ran).toBe(true);
+    expect(sentMessages.length).toBe(0);
+
+    const state = await stub.getState();
+    expect(state.mode).toBe("human_paused");
+
+    const convsRes = await workerFetch(
+      `/v1/tenants/${tenantId}/conversations`,
+      { headers: authedHeaders() },
+    );
+    const convsBody = (await convsRes.json()) as {
+      conversations: Array<{ customerPhone: string; mode: string }>;
+    };
+    const conv = convsBody.conversations.find((c) => c.customerPhone === customerPhone);
+    expect(conv?.mode).toBe("human_paused");
+  });
 });

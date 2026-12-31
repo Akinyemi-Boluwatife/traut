@@ -36,13 +36,7 @@ export async function timingSafeEqualString(a: string, b: string): Promise<boole
     crypto.subtle.digest("SHA-256", encoder.encode(a)),
     crypto.subtle.digest("SHA-256", encoder.encode(b)),
   ]);
-  const bytesA = new Uint8Array(digestA);
-  const bytesB = new Uint8Array(digestB);
-  let diff = 0;
-  for (let i = 0; i < bytesA.length; i++) {
-    diff |= bytesA[i] ^ bytesB[i];
-  }
-  return diff === 0;
+  return crypto.subtle.timingSafeEqual(digestA, digestB);
 }
 
 export async function computeHmacSha256Hex(
