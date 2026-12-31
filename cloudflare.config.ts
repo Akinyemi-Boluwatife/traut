@@ -20,8 +20,6 @@ export default defineConfig({
         worker: "traut",
         exportName: "ChatThreadDO",
       }),
-      ENGINE_API_KEY: bindings.secret(),
-      ENCRYPTION_KEY: bindings.secret(),
     },
     exports: {
       ChatThreadDO: exports.durableObject({ storage: "sqlite" }),
