@@ -1,4 +1,5 @@
 import {
+  index,
   integer,
   primaryKey,
   real,
@@ -33,17 +34,21 @@ export const tenants = sqliteTable("tenants", {
   updatedAt: text("updated_at").notNull(),
 });
 
-export const knowledgeDocs = sqliteTable("knowledge_docs", {
-  id: text("id").primaryKey(),
-  tenantId: text("tenant_id")
-    .notNull()
-    .references(() => tenants.id, { onDelete: "cascade" }),
-  title: text("title").notNull(),
-  content: text("content").notNull(),
-  category: text("category").notNull().default("general"),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull(),
-});
+export const knowledgeDocs = sqliteTable(
+  "knowledge_docs",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    content: text("content").notNull(),
+    category: text("category").notNull().default("general"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("knowledge_docs_tenant_id_idx").on(table.tenantId)],
+);
 
 export const conversations = sqliteTable(
   "conversations",
@@ -89,6 +94,11 @@ export const messages = sqliteTable(
     uniqueIndex("messages_tenant_external_id_idx").on(
       table.tenantId,
       table.externalMessageId,
+    ),
+    index("messages_tenant_phone_created_idx").on(
+      table.tenantId,
+      table.customerPhone,
+      table.createdAt,
     ),
   ],
 );

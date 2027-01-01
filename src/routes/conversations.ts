@@ -8,6 +8,8 @@ import { ownerReplySchema, setModeSchema } from "../schemas.ts";
 import type { Env } from "../types.ts";
 import { loadTenantOr404, parseJsonBody, threadStub } from "./helpers.ts";
 
+const CUSTOMER_PHONE_RE = /^[\d+][\d\s-]{2,63}$/;
+
 export const conversationRoutes = new Hono<{ Bindings: Env }>();
 
 conversationRoutes.get("/", async (c) => {
@@ -53,7 +55,10 @@ conversationRoutes.get("/:customerPhone/messages", async (c) => {
 
 conversationRoutes.post("/:customerPhone/reply", async (c) => {
   const tenantId = c.req.param("tenantId")!;
-  const customerPhone = c.req.param("customerPhone");
+  const customerPhone = c.req.param("customerPhone").trim();
+  if (!CUSTOMER_PHONE_RE.test(customerPhone)) {
+    return c.json({ error: "Invalid customer phone format" }, 400);
+  }
   const loaded = await loadTenantOr404(c, tenantId);
   if (!loaded.ok) return loaded.response;
   const { tenant } = loaded;
@@ -90,7 +95,10 @@ conversationRoutes.post("/:customerPhone/reply", async (c) => {
 
 conversationRoutes.post("/:customerPhone/mode", async (c) => {
   const tenantId = c.req.param("tenantId")!;
-  const customerPhone = c.req.param("customerPhone");
+  const customerPhone = c.req.param("customerPhone").trim();
+  if (!CUSTOMER_PHONE_RE.test(customerPhone)) {
+    return c.json({ error: "Invalid customer phone format" }, 400);
+  }
   const loaded = await loadTenantOr404(c, tenantId);
   if (!loaded.ok) return loaded.response;
 

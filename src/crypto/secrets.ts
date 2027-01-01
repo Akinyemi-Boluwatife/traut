@@ -113,8 +113,17 @@ export async function decryptSecret(
   if (separatorIndex === -1) {
     throw new Error("Malformed encrypted secret payload");
   }
-  const iv = base64ToBytes(rest.slice(0, separatorIndex));
-  const data = base64ToBytes(rest.slice(separatorIndex + 1));
+  let iv: Uint8Array;
+  let data: Uint8Array;
+  try {
+    iv = base64ToBytes(rest.slice(0, separatorIndex));
+    data = base64ToBytes(rest.slice(separatorIndex + 1));
+  } catch {
+    throw new Error("Malformed encrypted secret encoding");
+  }
+  if (iv.byteLength !== IV_LENGTH_BYTES || data.byteLength === 0) {
+    throw new Error("Malformed encrypted secret payload");
+  }
   const key = await importAesKey(base64Key);
   const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
   return decoder.decode(decrypted);
