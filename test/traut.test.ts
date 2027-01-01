@@ -945,4 +945,62 @@ describe("traut engine", () => {
     });
     expect(duplicateKb.status).toBe(409);
   });
+
+  it("ignores webhooks for mismatched phone_number_id, rejects invalid phone params, and sets security headers", async () => {
+    const tenant = await createTenant();
+    const tenantId = tenant.id as string;
+
+    const wrongPhonePayload = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "waba_1",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                metadata: { phone_number_id: "different_phone_number_id" },
+                messages: [
+                  {
+                    from: "15551234567",
+                    id: "wamid.wrong_phone",
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    type: "text",
+                    text: { body: "Should be ignored" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const sig = await computeHmacSha256Hex(wrongPhonePayload, APP_SECRET);
+    const webhookRes = await workerFetch(`/webhooks/whatsapp/${tenantId}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Hub-Signature-256": `sha256=${sig}`,
+      },
+      body: wrongPhonePayload,
+    });
+    expect(webhookRes.status).toBe(200);
+    expect(await webhookRes.json()).toEqual({ ok: true, dispatched: 0 });
+
+    const badPhoneRes = await workerFetch(
+      `/v1/tenants/${tenantId}/conversations/not-a-phone!/reply`,
+      {
+        method: "POST",
+        headers: authedHeaders(),
+        body: JSON.stringify({ body: "Hello" }),
+      },
+    );
+    expect(badPhoneRes.status).toBe(400);
+    expect(badPhoneRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(badPhoneRes.headers.get("Cache-Control")).toBe("no-store");
+
+    await expect(
+      decryptSecret("v1:short:AAAA", env.ENCRYPTION_KEY),
+    ).rejects.toThrow(/Malformed encrypted secret/);
+  });
 });

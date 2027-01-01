@@ -10,6 +10,15 @@ import type { Env } from "./types.ts";
 
 const app = new Hono<{ Bindings: Env }>();
 
+app.use("*", async (c, next) => {
+  await next();
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("X-Frame-Options", "DENY");
+  if (c.req.path.startsWith("/v1/")) {
+    c.header("Cache-Control", "no-store");
+  }
+});
+
 app.get("/health", (c) => {
   return c.json({ ok: true, service: "traut", version: "0.1.0" });
 });

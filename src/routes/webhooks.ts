@@ -23,6 +23,7 @@ webhookRoutes.get("/whatsapp/:tenantId", async (c) => {
   if (!challenge) {
     return c.json({ error: "Forbidden" }, 403);
   }
+  c.header("X-Content-Type-Options", "nosniff");
   return c.text(challenge, 200);
 });
 
@@ -63,6 +64,13 @@ webhookRoutes.post("/whatsapp/:tenantId", async (c) => {
   let dispatched = 0;
 
   for (const event of events) {
+    if (
+      tenant.whatsappPhoneNumberId &&
+      event.phoneNumberId &&
+      event.phoneNumberId !== tenant.whatsappPhoneNumberId
+    ) {
+      continue;
+    }
     for (const msg of event.messages) {
       const stub = threadStub(c.env, tenantId, msg.from);
       await stub.ingestMessage({
